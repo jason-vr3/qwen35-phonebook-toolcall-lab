@@ -1,0 +1,47 @@
+# ==============================================================================
+# 专为 NVIDIA Quadro P620 (Pascal sm_61) 及通用 N 卡定制的 llama.cpp 多阶段构建镜像
+# 说明：llama.cpp 官方预编译 Docker 镜像默认剔除了老架构 sm_61 (会导致 P620 静默退回 CPU)，
+#       本 Dockerfile 使用 CUDA 12.4 官方编译链显式开启 CMAKE_CUDA_ARCHITECTURES=61！
+# ==============================================================================
+ARG CUDA_VERSION=12.4.1
+FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu22.04 AS builder
+
+ARG CUDA_ARCH="61"
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake git ca-certificates libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp.git .
+
+# docker build 阶段无宿主机驱动挂载，需临时链接 CUDA stub 库以通过编译期符号校验
+RUN ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1
+ENV LD_LIBRARY_PATH="/usr/local/cuda/lib64/stubs:${LD_LIBRARY_PATH}"
+
+RUN cmake -B build \
+    -DGGML_CUDA=ON \
+    -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCH}" \
+    -DBUILD_SHARED_LIBS=ON \
+    -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build build --config Release -j "$(nproc)" --target llama-server llama-cli && \
+    mkdir -p /dist/lib && \
+    cp build/bin/llama-server build/bin/llama-cli /dist/ && \
+    find build -name "*.so*" -exec cp -P {} /dist/lib/ \;
+
+# ======================== 轻量级运行镜像 ========================
+FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /dist/llama-server /usr/local/bin/llama-server
+COPY --from=builder /dist/llama-cli /usr/local/bin/llama-cli
+COPY --from=builder /dist/lib/ /usr/local/lib/
+RUN ldconfig
+
+EXPOSE 11434
+ENTRYPOINT ["llama-server"]

@@ -71,7 +71,22 @@ python scripts/2_generate_sft_data.py --input data/contacts_sample.csv --num-sam
 2. 切换运行时硬件加速器为 GPU（`L4` 或 `T4`），按顺序运行 1~7 步（第 2 步授权 Google Drive 并上传生成的 `data/train_sft.jsonl` 与 `data/val_sft.jsonl`）；
 3. 训练完成后，从 Google Drive 下载自动导出的 `Qwen3.5-2B-Phonebook-Q4_K_M.gguf`（`~1.28 GB`），放入本地或服务器的 `deploy/` 目录。
 
-### 第 3 步：部署至 Ubuntu Server（2GB 显存显卡调优）
+### 第 3 步：部署至 Ubuntu Server（推荐 Docker Compose 一键部署，或原生脚本部署）
+
+#### 方式 A：Docker Compose 一键容器化部署（最省心，宿主机零污染）
+> **避坑亮点**：`llama.cpp` 官方预编译镜像默认移除了 Pascal 老显卡 `sm_61` 架构（会导致 P620 静默退回纯 CPU）。本仓库内置了 `deploy/Dockerfile.llamacpp` 多阶段构建配置，自动以 `CUDA 12.4 + CMAKE_CUDA_ARCHITECTURES=61` 编译专属 GPU 加速容器，并自动联动 Python 客服后端。
+
+1. 确保宿主机已安装 NVIDIA 显卡驱动、`Docker` 及 `nvidia-container-toolkit`；
+2. 将 `Qwen3.5-2B-Phonebook-Q4_K_M.gguf` 放入 `./deploy/`，将你的 `.xlsx` 通讯录放入 `./data/`；
+3. 一键构建并后台启动全部服务：
+   ```bash
+   docker compose up -d --build
+   # 查看 GPU 加载与服务日志
+   docker compose logs -f
+   ```
+   *(注：以后替换 `./data/` 下的 `.xlsx` 表格后，只需执行 `docker compose restart phonebook-ai` 即自动重新建库生效！若 2GB 显存余量微紧，可执行 `GPU_LAYERS=20 docker compose up -d` 自由调节显卡层数。)*
+
+#### 方式 B：宿主机原生脚本部署
 ```bash
 sed -i 's/\r$//' deploy/ubuntu_setup.sh
 chmod +x deploy/ubuntu_setup.sh

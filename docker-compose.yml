@@ -1,0 +1,55 @@
+services:
+  llama-server:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.llamacpp
+      args:
+        # Quadro P620 算力代号为 61；若迁移至 RTX 30系改为 86，RTX 40系改为 89
+        CUDA_ARCH: "${CUDA_ARCH:-61}"
+    container_name: phonebook-llama-server
+    restart: unless-stopped
+    volumes:
+      - ./deploy:/models:ro
+    ports:
+      - "11434:11434"
+    command:
+      - "-m"
+      - "/models/Qwen3.5-2B-Phonebook-Q4_K_M.gguf"
+      - "-a"
+      - "phonebook-qwen35"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "11434"
+      - "-ngl"
+      - "${GPU_LAYERS:-99}"
+      - "-c"
+      - "1536"
+      - "-np"
+      - "1"
+      - "--jinja"
+      - "--chat-template-kwargs"
+      - "{\"enable_thinking\":false}"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  phonebook-ai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: phonebook-ai-web
+    restart: unless-stopped
+    depends_on:
+      - llama-server
+    ports:
+      - "8000:8000"
+    environment:
+      - OLLAMA_BASE_URL=http://llama-server:11434
+      - OLLAMA_MODEL=phonebook-qwen35
+    volumes:
+      - ./data:/app/data

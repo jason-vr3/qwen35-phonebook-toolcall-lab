@@ -1,0 +1,11 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+*.gguf
+data/*.xlsx
+data/*.xls
+data/*.db
+data/*.jsonl
+colab
