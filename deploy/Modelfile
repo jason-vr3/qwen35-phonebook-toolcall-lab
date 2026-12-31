@@ -6,7 +6,7 @@
 # 使导出的 GGUF 直接通过 /v1/chat/completions (OpenAI 标准接口) 与 /api/chat 原生返回标准 tool_calls 对象，
 # 可零代码改动接入 Python OpenAI SDK、Dify、FastGPT、LangChain、Open WebUI 等所有主流框架！
 
-FROM ./qwen3.5-2b-phonebook.gguf
+FROM ./Qwen3.5-2B-Phonebook-Q4_K_M.gguf
 
 TEMPLATE {{ .Prompt }}
 RENDERER qwen3.5

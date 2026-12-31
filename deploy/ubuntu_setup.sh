@@ -9,7 +9,7 @@ set -e
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTACTS_FILE="${1:-$PROJECT_DIR/data/contacts_sample.csv}"
-GGUF_PATH="$PROJECT_DIR/deploy/qwen3.5-2b-phonebook.gguf"
+GGUF_PATH="$PROJECT_DIR/deploy/Qwen3.5-2B-Phonebook-Q4_K_M.gguf"
 MODEL_NAME="phonebook-qwen35"
 
 echo "=== [1/5] 检查 NVIDIA Quadro P620 驱动状态 ==="

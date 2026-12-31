@@ -69,7 +69,7 @@ python scripts/2_generate_sft_data.py --input data/contacts_sample.csv --num-sam
 ### 第 2 步：在 Google Colab 云端微调并导出 `.gguf`
 1. 打开 [Google Colab](https://colab.research.google.com/)，上传 `colab/Qwen3_Phonebook_Finetune_Colab.ipynb`；
 2. 切换运行时硬件加速器为 GPU（`L4` 或 `T4`），按顺序运行 1~7 步（第 2 步授权 Google Drive 并上传生成的 `data/train_sft.jsonl` 与 `data/val_sft.jsonl`）；
-3. 训练完成后，从 Google Drive 下载自动导出的 `qwen3.5-2b-phonebook.gguf`（`~1.28 GB`），放入本地或服务器的 `deploy/` 目录。
+3. 训练完成后，从 Google Drive 下载自动导出的 `Qwen3.5-2B-Phonebook-Q4_K_M.gguf`（`~1.28 GB`），放入本地或服务器的 `deploy/` 目录。
 
 ### 第 3 步：部署至 Ubuntu Server（2GB 显存显卡调优）
 ```bash
