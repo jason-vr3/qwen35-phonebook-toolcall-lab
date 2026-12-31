@@ -677,6 +677,60 @@ def gen_native_multiturn_narrowing(
     }
 
 
+def gen_wildcard_name_pattern(
+    pool: list[dict], depts: list[str], alias_map: dict[str, list[str]], rng: random.Random
+) -> dict:
+    """类别新增：中文口语通配符与字数结构查人（如 '吴什么文'、'三个字，姓林，最后一个字是文'、'两个字姓周'）。"""
+    three_char_pool = [p for p in pool if len(p["surname"]) == 1 and len(p["given"]) == 2 and not p["suffix"]]
+    two_char_pool = [p for p in pool if len(p["surname"]) == 1 and len(p["given"]) == 1 and not p["suffix"]]
+
+    use_dept = rng.random() < 0.25
+    canonical_dept, spoken_dept = pick_dept_and_spoken(depts, alias_map, rng) if use_dept else ("", "")
+    dp_prefix = f"{spoken_dept}" if use_dept else ""
+
+    mode = rng.random()
+    if mode < 0.65 and three_char_pool:
+        p = rng.choice(three_char_pool)
+        sur, mid_c, last_c = p["surname"], p["given"][0], p["given"][1]
+        pattern = f"{sur}_{last_c}"
+        templates = [
+            f"{dp_prefix}{sur}什么{last_c}的电话多少",
+            f"帮我查一下{dp_prefix}叫{sur}什么{last_c}的同事手机号",
+            f"{dp_prefix}三个字，姓{sur}，最后一个字是{last_c}",
+            f"名字三个字，姓{sur}，最后一个{last_c}字，手机号多少",
+            f"有个姓{sur}尾字是{last_c}的三个字同事电话",
+            f"查一下{dp_prefix}{sur}某{last_c}的号码",
+        ]
+        items = [{"name": p["name"], "dept": canonical_dept or p["dept"], "phone": p["phone"], "match": "精确匹配"}]
+        q = wrap_asr_noise(rng.choice(templates), rng)
+        return make_full_tool_conversation(q, {"name": pattern, "dept": canonical_dept}, 1, items, rng, query_hint=pattern)
+
+    elif mode < 0.85 and three_char_pool:
+        p = rng.choice(three_char_pool)
+        sur, mid_c = p["surname"], p["given"][0]
+        pattern = f"{sur}{mid_c}_"
+        templates = [
+            f"{dp_prefix}三个字，姓{sur}，中间那个字是{mid_c}",
+            f"查一下{dp_prefix}{sur}{mid_c}什么的手机号",
+            f"姓{sur}三个字第二个字是{mid_c}的同事电话",
+        ]
+        items = [{"name": p["name"], "dept": canonical_dept or p["dept"], "phone": p["phone"], "match": "精确匹配"}]
+        q = wrap_asr_noise(rng.choice(templates), rng)
+        return make_full_tool_conversation(q, {"name": pattern, "dept": canonical_dept}, 1, items, rng, query_hint=pattern)
+
+    else:
+        p = rng.choice(two_char_pool or pool)
+        sur = p["surname"][0]
+        pattern = f"{sur}_"
+        templates = [
+            f"{dp_prefix}两个字，姓{sur}的同事有哪些电话",
+            f"查一下{dp_prefix}姓{sur}两个字的人手机号",
+        ]
+        items = [{"name": sur + p["given"][0], "dept": canonical_dept or p["dept"], "phone": p["phone"], "match": "精确匹配"}]
+        q = wrap_asr_noise(rng.choice(templates), rng)
+        return make_full_tool_conversation(q, {"name": pattern, "dept": canonical_dept}, 1, items, rng, query_hint=pattern)
+
+
 def gen_chitchat_no_tool(rng: random.Random) -> dict:
     pairs = [
         ("你好", "您好！我是企业通讯录智能查询客服，支持按姓名、名字中的一两个字、同音字、部门简称、手机号、后四位尾号或中间数字查询，请问您要找哪位同事？"),
@@ -767,11 +821,13 @@ def main():
     samples: list[dict] = []
     for _ in range(args.num_samples):
         r = rng.random()
-        if r < 0.18:
+        if r < 0.16:
             samples.append(gen_full_name_and_homophones(pool, depts, rng))
-        elif r < 0.32:
+        elif r < 0.28:
             samples.append(gen_partial_name(pool, rng))
-        elif r < 0.47:
+        elif r < 0.37:
+            samples.append(gen_wildcard_name_pattern(pool, depts, alias_map, rng))
+        elif r < 0.50:
             samples.append(gen_honorific_and_dept_asr(pool, depts, alias_map, rng))
         elif r < 0.57:
             samples.append(gen_reverse_full_phone(pool, rng))

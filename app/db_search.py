@@ -46,6 +46,120 @@ CHAR_POLYPHONES: dict[str, list[str]] = {
 
 CN_NUM_SUFFIX_MAP = {"一": "1", "二": "2", "三": "3"}
 
+_CLEAN_NOISE_RE = re.compile(
+    r"(手机号|电话号码|联系电话|电话|号码|联系方式|是什么部门|在什么部门|哪个部门|属于什么|叫什么名字|有什么人|有哪些人|是多少|多少)"
+)
+_NON_SURNAME_CHARS = set("是在有查茶找问叫姓性那这哪个的了吗呢和与或把给帮请")
+
+
+def extract_chinese_name_pattern(text: str) -> str:
+    """
+    识别中文口语中的【姓名通配符 / 字数位置描述】，自动编译为 SQLite 单字通配模式（'_' 代表恰好 1 个汉字）：
+    支持示例：
+      - "吴什么文" / "林某文" / "林?文" / "林*文"  -> "吴_文" / "林_文"
+      - "吴文什么" / "叫吴文某的"                  -> "吴文_"
+      - "什么博文"                                 -> "_博文"
+      - "三个字，姓吴，最后一个字是文" / "三个字，姓吴，最后一个文字" -> "吴_文"
+      - "三个字，姓吴，中间是文" / "姓李三个字第二个字是晓"         -> "吴文_" / "李晓_"
+      - "两个字，姓吴" / "姓冯两字的同事"                           -> "吴_" / "冯_"
+    未识别到通配结构时返回空字符串 ""。
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+
+    # 若本身已是显式下划线通配（如模型输出 "吴_文"）
+    if re.fullmatch(r"[\u4e00-\u9fa5_]{2,5}", raw) and "_" in raw:
+        return raw
+
+    cleaned = _CLEAN_NOISE_RE.sub(" ", raw)
+
+    # 1. 口语夹心占位：X什么Y / X某Y / X*Y / X?Y / X_Y
+    m_mid = re.search(
+        r"([\u4e00-\u9fa5])(?:什么|某|[\*\?_？×xX])([\u4e00-\u9fa5])",
+        cleaned,
+    )
+    if m_mid and m_mid.group(1) not in _NON_SURNAME_CHARS and m_mid.group(2) not in set("的呢啊吗吧哈呀啦了字人名事号来"):
+        return f"{m_mid.group(1)}_{m_mid.group(2)}"
+
+    # 2. 末尾单字占位：XY什么 / XY某（如“吴文什么”）
+    m_tail = re.search(r"([\u4e00-\u9fa5]{2})(?:什么|某)(?:来着|的|啊|呢|电话|\s|$)", cleaned)
+    if m_tail and m_tail.group(1)[0] not in _NON_SURNAME_CHARS and m_tail.group(1)[1] not in _NON_SURNAME_CHARS:
+        return f"{m_tail.group(1)}_"
+
+    # 3. 开头单字占位：什么XY / 某XY（如“什么博文”）
+    m_head = re.search(r"(?:叫|找|查)?(?:什么|某)([\u4e00-\u9fa5]{2})(?:的|来着|啊|呢|\s|$)", cleaned)
+    if m_head and m_head.group(1)[0] not in _NON_SURNAME_CHARS:
+        return f"_{m_head.group(1)}"
+
+    # 4. 结构化拆解描述（字数 + 姓氏 + 中间字 / 最后一个字）
+    target_len = 0
+    if re.search(r"(?:两|二|2)\s*(?:个)?\s*字", raw):
+        target_len = 2
+    elif re.search(r"(?:三|3)\s*(?:个)?\s*字", raw):
+        target_len = 3
+    elif re.search(r"(?:四|4)\s*(?:个)?\s*字", raw):
+        target_len = 4
+
+    m_sur = re.search(r"(?:姓|性)\s*[“\"']?(欧阳|司马|上官|诸葛|东野|[\u4e00-\u9fa5])[”\"']?", raw)
+    surname = m_sur.group(1) if m_sur else ""
+
+    last_char = ""
+    m_last = re.search(
+        r"(?:最后(?:一(?:个)?)?字|尾字|末(?:尾)?(?:一(?:个)?)?字|第三(?:个)?字)\s*(?:是|叫|为|带|好像是)?\s*[“\"']?([\u4e00-\u9fa5])[”\"']?",
+        raw,
+    )
+    if m_last:
+        last_char = m_last.group(1)
+    else:
+        # 兼容口语“最后一个文字” / “最后一个明字”
+        m_last_alt = re.search(r"最后(?:一(?:个)?)?\s*[“\"']?([\u4e00-\u9fa5])\s*字", raw)
+        if m_last_alt:
+            last_char = m_last_alt.group(1)
+
+    mid_char = ""
+    m_mid_desc = re.search(
+        r"(?:中间(?:那(?:个)?|一(?:个)?)?字|第二(?:个)?字)\s*(?:是|叫|为|带|好像是)?\s*[“\"']?([\u4e00-\u9fa5])[”\"']?",
+        raw,
+    )
+    if m_mid_desc:
+        mid_char = m_mid_desc.group(1)
+    else:
+        m_mid_alt = re.search(r"中间(?:是|带|有个)\s*[“\"']?([\u4e00-\u9fa5])[”\"']?", raw)
+        if m_mid_alt and m_mid_alt.group(1) not in set("人字的"):
+            mid_char = m_mid_alt.group(1)
+
+    if not any([target_len, last_char, mid_char]):
+        return ""
+
+    # 若指定了姓氏 + 中间字/尾字但未显式说“三个字”，默认按最常见的 3 字姓名处理（复姓默认 4 字）
+    if target_len == 0:
+        if surname and (last_char or mid_char):
+            target_len = 4 if len(surname) == 2 else 3
+        elif last_char or mid_char:
+            target_len = 3
+
+    if target_len < 2 or target_len > 4:
+        return ""
+
+    slots = ["_"] * target_len
+    if surname:
+        if len(surname) >= target_len:
+            return ""
+        for idx, ch in enumerate(surname):
+            slots[idx] = ch
+    if mid_char and target_len >= 3:
+        mid_pos = 2 if len(surname) == 2 and target_len == 4 else 1
+        slots[mid_pos] = mid_char
+    if last_char:
+        slots[-1] = last_char
+
+    pattern = "".join(slots)
+    # 至少包含一个已知汉字且包含通配符（或有明确字数约束如“两个字姓吴”->“吴_”）
+    if "_" in pattern and any(c != "_" for c in pattern):
+        return pattern
+    return ""
+
 
 def strip_name_suffix(name: str) -> str:
     """提取纯中文主干名，如 '王敏A' -> '王敏'，'陈静1' -> '陈静'。"""
@@ -179,6 +293,9 @@ class ContactDatabase:
         }
         """
         raw_name_kw = re.sub(r"\s+", "", (name or ""))
+        detected_pat = extract_chinese_name_pattern(raw_name_kw)
+        if detected_pat:
+            raw_name_kw = detected_pat
         norm_name_kw = normalize_spoken_name_suffix(raw_name_kw)
         dept_kw = normalize_dept_keyword(dept)
         p_exact = clean_digits(phone_exact)
@@ -253,7 +370,67 @@ class ContactDatabase:
             has_explicit_suffix = norm_name_kw != clean_cn and bool(clean_cn)
 
             # 字母首字母查询（如 "zjg"）
-            if re.fullmatch(r"[A-Za-z]+", raw_name_kw):
+            if "_" in raw_name_kw and re.fullmatch(r"[\u4e00-\u9fa5_]{2,5}", raw_name_kw):
+                # ==================== 通配符 / 字数结构精确检索（如 "吴_文"、"林_文"、"吴_"） ====================
+                pat = raw_name_kw
+                pat_len = len(pat)
+
+                # W1. 精确位置与字数匹配（如 base_name LIKE '林_文' 且 LENGTH(base_name) = 3）
+                w1_rows = conn.execute(
+                    f"SELECT id, name, dept, phone FROM contacts "
+                    f"WHERE LENGTH(base_name) = ? AND base_name LIKE ?{extra_where} "
+                    f"ORDER BY LENGTH(name) ASC, id ASC",
+                    [pat_len, pat] + base_params,
+                ).fetchall()
+                _append_rows(w1_rows, "号码匹配" if is_phone_query else "精确匹配")
+
+                # W2. 同音同位置通配（如表里无“林_文”，自动按 3 音节查 'lin * wen' 同音异字同事）
+                if not merged_rows:
+                    slot_pinyins: list[list[str]] = []
+                    for idx, ch in enumerate(pat):
+                        if ch == "_":
+                            slot_pinyins.append(["[a-z]+"])
+                        else:
+                            svs, _, _ = expand_pinyin_variants(ch)
+                            if idx == 0 and ch in SURNAME_POLYPHONES:
+                                svs = list(dict.fromkeys(svs + SURNAME_POLYPHONES[ch]))
+                            slot_pinyins.append(svs or ["[a-z]+"])
+
+                    syl_regex_parts = [
+                        f"(?:{'|'.join(opts)})" if opts != ["[a-z]+"] else "[a-z]+"
+                        for opts in slot_pinyins
+                    ]
+                    full_py_re = re.compile(r"\| " + " ".join(syl_regex_parts) + r" \|")
+                    cand_rows = conn.execute(
+                        f"SELECT id, name, dept, phone, pinyin_std FROM contacts "
+                        f"WHERE LENGTH(base_name) = ?{extra_where} ORDER BY id ASC",
+                        [pat_len] + base_params,
+                    ).fetchall()
+                    w2_matched = [r for r in cand_rows if full_py_re.search(r["pinyin_std"])]
+                    _append_rows(w2_matched, "同音匹配")
+
+                # W3. 记忆错位智能容错（例如问“吴什么文 / 三个字姓吴最后一个字是文”，全表无 吴X文，但有“吴文波 / 吴文莱”！）
+                known_chars = [c for c in pat if c != "_"]
+                if not merged_rows and len(known_chars) >= 2:
+                    char_conds = ["LENGTH(base_name) = ?"]
+                    char_params: list[Any] = [pat_len]
+                    if pat[0] != "_":
+                        char_conds.append("base_name LIKE ?")
+                        char_params.append(f"{pat[0]}%")
+                        other_chars = known_chars[1:]
+                    else:
+                        other_chars = known_chars
+                    for ch in other_chars:
+                        char_conds.append("base_name LIKE ?")
+                        char_params.append(f"%{ch}%")
+                    w3_sql = " AND ".join(char_conds)
+                    w3_rows = conn.execute(
+                        f"SELECT id, name, dept, phone FROM contacts WHERE {w3_sql}{extra_where} ORDER BY id ASC",
+                        char_params + base_params,
+                    ).fetchall()
+                    _append_rows(w3_rows, "模糊匹配")
+
+            elif re.fullmatch(r"[A-Za-z]+", raw_name_kw):
                 alpha = raw_name_kw.lower()
                 py_rows = conn.execute(
                     f"SELECT id, name, dept, phone FROM contacts WHERE initials LIKE ?{extra_where} "

@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse
 import httpx
 from pydantic import BaseModel, Field
 
-from app.db_search import ContactDatabase
+from app.db_search import ContactDatabase, extract_chinese_name_pattern
 from app.prompts import CONTACT_TOOLS, SYSTEM_PROMPT
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -110,6 +110,8 @@ def deterministic_reply(total: int, items: list[dict[str, Any]], user_query: str
 
     if total == 1:
         it = shown[0]
+        if "模糊" in it.get("match", ""):
+            return f"未查到完全符合该字序的人员，为您找到姓名相近的同事：{it['dept']} {it['name']}，手机号是 {it['phone']}。"
         if "同音" in it.get("match", ""):
             return f"未查到完全同字记录，为您找到读音相近的同事：{it['dept']} {it['name']}（同音），手机号是 {it['phone']}。"
         if "号码" in it.get("match", ""):
@@ -201,6 +203,20 @@ async def chat_endpoint(req: ChatRequest):
     raw_content = strip_think_tags(asst_msg.get("content") or "")
     tool_calls = asst_msg.get("tool_calls") or parse_xml_tool_calls_fallback(raw_content)
 
+    # 检测用户原话中是否含有“吴什么文 / 三个字姓吴最后一个字是文 / 两个字姓吴”等通配结构（免重训直接兼容现有 GGUF！）
+    wildcard_pattern = extract_chinese_name_pattern(user_msg)
+    if wildcard_pattern and not tool_calls:
+        tool_calls = [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                    "name": "search_contacts",
+                    "arguments": json.dumps({"name": wildcard_pattern}, ensure_ascii=False),
+                },
+            }
+        ]
+
     # 若模型未触发任何工具调用（如问候语或非查号闲聊），直接返回回复
     if not tool_calls:
         latency = int((time.perf_counter() - t0) * 1000)
@@ -230,6 +246,10 @@ async def chat_endpoint(req: ChatRequest):
                 args_dict = {}
         else:
             args_dict = raw_args or {}
+
+        # 若用户原话包含通配/字数位置约束（如“三个字，姓吴，最后一个字是文”->“吴_文”），自动注入精准通配模式
+        if wildcard_pattern and len(tool_calls) == 1:
+            args_dict["name"] = wildcard_pattern
 
         normalized_tcs.append({
             "id": tc_id,
