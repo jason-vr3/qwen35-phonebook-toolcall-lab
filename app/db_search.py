@@ -232,7 +232,7 @@ class ContactDatabase:
                 ]
                 return {"total": total, "shown": len(items), "items": items}
 
-            # 情况 2：包含姓名维度 —— 执行【精确/子串匹配 + 同音字并列补充 + 南方模糊音兜底】
+            # 情况 2：包含姓名维度 —— 严格执行【等长整名优先锁】，防止问 2 字全名时混入 3 字同事！
             seen_ids: set[int] = set()
             merged_rows: list[dict[str, str]] = []
 
@@ -249,79 +249,111 @@ class ContactDatabase:
                         })
 
             extra_where = (" AND " + " AND ".join(base_clauses)) if base_clauses else ""
-
-            # 2A. 汉字精确与子串包含匹配（同时支持 raw_name_kw 与 '陈静一'->'陈静1'）
-            if norm_name_kw != raw_name_kw:
-                exact_sql = f"(name LIKE ? OR name LIKE ?){extra_where}"
-                exact_params = [f"%{raw_name_kw}%", f"%{norm_name_kw}%"] + base_params
-            else:
-                exact_sql = f"name LIKE ?{extra_where}"
-                exact_params = [f"%{raw_name_kw}%"] + base_params
-
-            exact_rows = conn.execute(
-                f"SELECT id, name, dept, phone FROM contacts WHERE {exact_sql} "
-                f"ORDER BY CASE WHEN name = ? OR base_name = ? THEN 0 ELSE 1 END, LENGTH(name) ASC, id ASC",
-                exact_params + [norm_name_kw, strip_name_suffix(norm_name_kw)],
-            ).fetchall()
-            _append_rows(exact_rows, "号码匹配" if is_phone_query else "精确匹配")
-
-            # 2B. 标准同音字（含多音姓氏，如 欧<->区、王涛<->王韬）并列召回！
-            # 当用户输入 2 字及以上全名/词组时，即使已有精确匹配，也并列召回同音异字同事并带部门展示；
-            # 当用户输入单字（如姓氏“张”）且已有精确匹配时，不展开全部同音单字以免噪音过大。
             clean_cn = strip_name_suffix(norm_name_kw)
+            has_explicit_suffix = norm_name_kw != clean_cn and bool(clean_cn)
+
+            # 字母首字母查询（如 "zjg"）
             if re.fullmatch(r"[A-Za-z]+", raw_name_kw):
                 alpha = raw_name_kw.lower()
                 py_rows = conn.execute(
                     f"SELECT id, name, dept, phone FROM contacts WHERE initials LIKE ?{extra_where} "
-                    f"ORDER BY LENGTH(name) ASC, id ASC",
-                    [f"%{alpha}%"] + base_params,
+                    f"ORDER BY CASE WHEN LENGTH(initials) = ? THEN 0 ELSE 1 END, LENGTH(name) ASC, id ASC",
+                    [f"%{alpha}%", len(alpha)] + base_params,
                 ).fetchall()
                 _append_rows(py_rows, "同音匹配")
-            elif clean_cn and (len(clean_cn) >= 2 or len(merged_rows) == 0):
-                std_vars, fuzzy_vars, _ = expand_pinyin_variants(clean_cn)
-
-                if std_vars:
-                    if len(clean_cn) >= 2 and len(merged_rows) > 0:
-                        # 已有精确匹配时，并列补充【整名同音异字】同事（如 查"王涛"并列补充"王韬"）
-                        py_conds = " OR ".join("pinyin_std LIKE ?" for _ in std_vars)
-                        py_vals = [f"%| {sv} |%" for sv in std_vars]
-                    else:
-                        # 无精确汉字命中时，支持音节子串同音搜索（如 问"铭轩"命中"陈明轩"）
+            elif len(clean_cn) == 1:
+                # 单字查询（如“姓张的”、“老唐”->“唐”、“名字带弢的”）：天然属于局部匹配，召回所有包含该字的人员
+                sub_rows = conn.execute(
+                    f"SELECT id, name, dept, phone FROM contacts WHERE name LIKE ?{extra_where} "
+                    f"ORDER BY LENGTH(base_name) ASC, id ASC",
+                    [f"%{clean_cn}%"] + base_params,
+                ).fetchall()
+                _append_rows(sub_rows, "号码匹配" if is_phone_query else "精确匹配")
+                if not merged_rows:
+                    std_vars, _, _ = expand_pinyin_variants(clean_cn)
+                    if std_vars:
                         py_conds = " OR ".join("pinyin_std LIKE ?" for _ in std_vars)
                         py_vals = [f"% {sv} %" for sv in std_vars]
+                        py_rows = conn.execute(
+                            f"SELECT id, name, dept, phone FROM contacts WHERE ({py_conds}){extra_where} "
+                            f"ORDER BY LENGTH(base_name) ASC, id ASC",
+                            py_vals + base_params,
+                        ).fetchall()
+                        _append_rows(py_rows, "同音匹配")
+            else:
+                # ==================== 查询词 >= 2 个汉字：四级严格字数边界策略 ====================
+                q_len = len(clean_cn)
+                std_vars, fuzzy_vars, _ = expand_pinyin_variants(clean_cn)
 
-                    std_rows = conn.execute(
-                        f"SELECT id, name, dept, phone FROM contacts WHERE ({py_conds}){extra_where} "
-                        f"ORDER BY LENGTH(name) ASC, id ASC",
-                        py_vals + base_params,
+                # 【第 1 级】等长整名汉字精确匹配（如问 2 字“王涛”只配 base_name='王涛' 或带后缀 '王敏A'，绝不混入 3 字人名）
+                if has_explicit_suffix:
+                    eq_rows = conn.execute(
+                        f"SELECT id, name, dept, phone FROM contacts WHERE name = ?{extra_where} ORDER BY id ASC",
+                        [norm_name_kw] + base_params,
                     ).fetchall()
-                    _append_rows(std_rows, "同音匹配")
+                else:
+                    eq_rows = conn.execute(
+                        f"SELECT id, name, dept, phone FROM contacts WHERE base_name = ?{extra_where} ORDER BY LENGTH(name) ASC, id ASC",
+                        [clean_cn] + base_params,
+                    ).fetchall()
+                _append_rows(eq_rows, "号码匹配" if is_phone_query else "精确匹配")
 
-                # 2C. 南方/广东口音模糊音（平翘舌 z/zh, c/ch, s/sh + 前后鼻音 in/ing, en/eng, an/ang）
-                if fuzzy_vars and (len(merged_rows) == 0 or len(clean_cn) >= 2):
-                    if len(merged_rows) > 0:
+                # 【第 2 级】等长整名标准同音并列（严格要求 LENGTH(base_name) = q_len，如 2 字“王涛”并列召回 2 字“王韬”，严禁 3 字混入）
+                if std_vars and not has_explicit_suffix:
+                    py_conds = " OR ".join("pinyin_std LIKE ?" for _ in std_vars)
+                    py_vals = [f"%| {sv} |%" for sv in std_vars]
+                    eq_hom_rows = conn.execute(
+                        f"SELECT id, name, dept, phone FROM contacts "
+                        f"WHERE LENGTH(base_name) = ? AND ({py_conds}){extra_where} "
+                        f"ORDER BY LENGTH(name) ASC, id ASC",
+                        [q_len] + py_vals + base_params,
+                    ).fetchall()
+                    _append_rows(eq_hom_rows, "同音匹配")
+
+                # 若【第 1 + 2 级】已找到等长整名同事，直接锁定返回！不再向 3 字子串或方言模糊音扩散！
+                if not merged_rows:
+                    # 【第 3 级】无任何等长整名同事时，说明用户可能只问了 3 字人名中的 2 个字（如问“明轩”找“陈明轩”） -> 汉字子串精确包含
+                    sub_rows = conn.execute(
+                        f"SELECT id, name, dept, phone FROM contacts WHERE name LIKE ?{extra_where} "
+                        f"ORDER BY LENGTH(base_name) ASC, id ASC",
+                        [f"%{norm_name_kw}%"] + base_params,
+                    ).fetchall()
+                    _append_rows(sub_rows, "号码匹配" if is_phone_query else "精确匹配")
+
+                if not merged_rows:
+                    # 【第 4 级】全表无任何精确汉字命中（说明是语音 ASR 同音/口音错字）：
+                    # 4A. 先查【等长整名】南方方言模糊音（如 ASR 把 2 字带后鼻音听成前鼻音，严格锁 LENGTH(base_name) = q_len，绝不误伤 3 字同事！）
+                    if fuzzy_vars:
                         fz_conds = " OR ".join("pinyin_fuzzy LIKE ?" for _ in fuzzy_vars)
                         fz_vals = [f"%| {fv} |%" for fv in fuzzy_vars]
-                    else:
-                        fz_conds = " OR ".join("pinyin_fuzzy LIKE ?" for _ in fuzzy_vars)
-                        fz_vals = [f"% {fv} %" for fv in fuzzy_vars]
+                        eq_fz_rows = conn.execute(
+                            f"SELECT id, name, dept, phone FROM contacts "
+                            f"WHERE LENGTH(base_name) = ? AND ({fz_conds}){extra_where} "
+                            f"ORDER BY LENGTH(name) ASC, id ASC",
+                            [q_len] + fz_vals + base_params,
+                        ).fetchall()
+                        _append_rows(eq_fz_rows, "同音匹配")
 
-                    fz_rows = conn.execute(
-                        f"SELECT id, name, dept, phone FROM contacts WHERE ({fz_conds}){extra_where} "
-                        f"ORDER BY LENGTH(name) ASC, id ASC",
-                        fz_vals + base_params,
-                    ).fetchall()
-                    _append_rows(fz_rows, "同音匹配")
+                    # 4B. 若等长模糊音也无结果，说明用户是用同音错字只问了 3 字人名里的双名（如语音说“铭轩”找“陈明轩”） -> 仅用标准拼音查音节子串（严禁用模糊音跨字数截断！）
+                    if not merged_rows and std_vars:
+                        sub_py_conds = " OR ".join("pinyin_std LIKE ?" for _ in std_vars)
+                        sub_py_vals = [f"% {sv} %" for sv in std_vars]
+                        sub_py_rows = conn.execute(
+                            f"SELECT id, name, dept, phone FROM contacts WHERE ({sub_py_conds}){extra_where} "
+                            f"ORDER BY LENGTH(base_name) ASC, id ASC",
+                            sub_py_vals + base_params,
+                        ).fetchall()
+                        _append_rows(sub_py_rows, "同音匹配")
 
-            # 2D. 跳字顺序兜底（如 "张国" -> "张建国"）
-            if not merged_rows and len(clean_cn) >= 2:
-                skip_pat = "%" + "%".join(list(clean_cn)) + "%"
-                skip_rows = conn.execute(
-                    f"SELECT id, name, dept, phone FROM contacts WHERE name LIKE ?{extra_where} "
-                    f"ORDER BY LENGTH(name) ASC, id ASC",
-                    [skip_pat] + base_params,
-                ).fetchall()
-                _append_rows(skip_rows, "模糊匹配")
+                    # 4C. 最后兜底：跳字顺序匹配（如“张国” -> “张建国”）
+                    if not merged_rows:
+                        skip_pat = "%" + "%".join(list(clean_cn)) + "%"
+                        skip_rows = conn.execute(
+                            f"SELECT id, name, dept, phone FROM contacts WHERE name LIKE ?{extra_where} "
+                            f"ORDER BY LENGTH(base_name) ASC, id ASC",
+                            [skip_pat] + base_params,
+                        ).fetchall()
+                        _append_rows(skip_rows, "模糊匹配")
 
             total = len(merged_rows)
             shown_items = merged_rows[:max_shown]
