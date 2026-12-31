@@ -1,0 +1,21 @@
+# Python & Virtual Env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Model Weights & Quantized GGUF
+*.gguf
+outputs/
+checkpoints/
+
+# Global Privacy Rules: NEVER commit any Excel spreadsheets, SQLite DBs, or private datasets anywhere in the repo!
+*.xlsx
+*.xls
+*通信录*
+*通讯录*
+*.db
+*.sqlite*
+local_dept_aliases.json
+train_sft.jsonl
+val_sft.jsonl

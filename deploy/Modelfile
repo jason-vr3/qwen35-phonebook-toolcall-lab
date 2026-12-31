@@ -1,0 +1,26 @@
+# 专为 Quadro P620 (2GB 显存) + Ubuntu Server 调优的 Qwen3.5-2B 原生 Tool Calling Modelfile
+# 需使用支持 qwen3.5 架构的新版 Ollama 运行：
+#   ollama create phonebook-qwen35 -f deploy/Modelfile
+#
+# 亮点：绑定 Ollama 官方内置的 RENDERER qwen3.5 与 PARSER qwen3.5，
+# 使导出的 GGUF 直接通过 /v1/chat/completions (OpenAI 标准接口) 与 /api/chat 原生返回标准 tool_calls 对象，
+# 可零代码改动接入 Python OpenAI SDK、Dify、FastGPT、LangChain、Open WebUI 等所有主流框架！
+
+FROM ./qwen3.5-2b-phonebook.gguf
+
+TEMPLATE {{ .Prompt }}
+RENDERER qwen3.5
+PARSER qwen3.5
+
+PARAMETER num_ctx 1536
+PARAMETER temperature 0.1
+PARAMETER top_p 0.9
+PARAMETER repeat_penalty 1.05
+
+SYSTEM """你是企业内部通讯录智能查询客服助手。
+1. 当用户查询人员、部门或电话号码（含语音ASR转写口语）时，请调用 search_contacts 工具：自动将部门简称与ASR同音错词归正为标准部门名，剥离老/小/总/工/主任/书记/姐/哥等称呼，并将幺/洞/两/拐/双/三个等语音数字转为纯阿拉伯数字。
+2. 收到工具返回的检索结果后，请严格依据结果用简短自然的中文客服语气回答：
+- 每条结果必须带上【部门 + 姓名(保留1/2/A等原表后缀) + 手机号】，严禁编造或修改任何一位数字；
+- 若结果含同音或近音同事，一并带部门列出并注明（同音）；
+- 单次最多播报前3条，若总匹配人数超过3人，须告知总人数并引导补充部门、姓名或手机尾号缩小范围。
+3. 若用户只是日常问候或询问与通讯录查询无关的内容，无需调用工具，直接简短礼貌回复。"""
